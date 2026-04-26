@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>NVIDIA RTX PRO 6000 Blackwell – GPU Architecture</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0d1117;
+    color: #e6edf3;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    font-size: 13px;
+    padding: 24px;
+  }
+  h1 { font-size: 18px; color: #76e3a0; margin-bottom: 4px; letter-spacing: 0.5px; }
+  .subtitle { color: #8b949e; font-size: 12px; margin-bottom: 24px; }
+
+  /* ── Chip wrapper ─────────────────────────────────────────── */
+  .chip {
+    border: 2px solid #30363d;
+    border-radius: 12px;
+    padding: 16px;
+    background: #161b22;
+    max-width: 1100px;
+  }
+  .chip-label {
+    font-size: 11px;
+    color: #58a6ff;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 12px;
+  }
+
+  /* ── Top row: PCIe + Host ─────────────────────────────────── */
+  .host-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .host-box {
+    border: 1px solid #444c56;
+    border-radius: 6px;
+    padding: 8px 14px;
+    background: #21262d;
+    text-align: center;
+    font-size: 12px;
+  }
+  .host-box .label { color: #8b949e; font-size: 10px; }
+  .arrow { color: #58a6ff; font-size: 18px; }
+
+  /* ── Main layout: left SM grid + right memory stack ──────── */
+  .main-row {
+    display: flex;
+    gap: 16px;
+    align-items: flex-start;
+  }
+
+  /* ── SM Grid ─────────────────────────────────────────────── */
+  .sm-section {
+    flex: 1;
+  }
+  .sm-section-label {
+    font-size: 11px;
+    color: #ffa657;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 8px;
+  }
+  .sm-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
+    gap: 4px;
+    margin-bottom: 12px;
+  }
+  .sm-cell {
+    background: #1f3a2b;
+    border: 1px solid #2ea043;
+    border-radius: 4px;
+    padding: 5px 2px;
+    text-align: center;
+    font-size: 10px;
+    color: #3fb950;
+    cursor: default;
+    transition: background 0.15s;
+  }
+  .sm-cell:hover { background: #2a4d38; }
+  .sm-count { font-size: 9px; color: #6e7681; margin-top: 2px; }
+
+  /* ── Zoomed SM detail ────────────────────────────────────── */
+  .sm-detail {
+    border: 1px solid #2ea043;
+    border-radius: 8px;
+    padding: 12px;
+    background: #0d2218;
+    margin-top: 8px;
+  }
+  .sm-detail-title {
+    font-size: 11px;
+    color: #3fb950;
+    margin-bottom: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+  }
+  .sm-inner {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .sm-block {
+    border: 1px solid #30363d;
+    border-radius: 5px;
+    padding: 8px;
+    background: #161b22;
+  }
+  .sm-block .blk-title {
+    font-size: 10px;
+    color: #8b949e;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    margin-bottom: 4px;
+  }
+  .sm-block .blk-val {
+    font-size: 13px;
+    font-weight: 600;
+    color: #e6edf3;
+  }
+  .sm-block .blk-sub {
+    font-size: 10px;
+    color: #6e7681;
+    margin-top: 2px;
+  }
+  .core-grid {
+    display: grid;
+    grid-template-columns: repeat(16, 1fr);
+    gap: 2px;
+    margin-top: 4px;
+  }
+  .core-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 1px;
+    background: #58a6ff;
+  }
+  .core-dot.tensor { background: #bc8cff; }
+  .core-dot.rt     { background: #ff7b72; }
+
+  /* ── Memory stack ────────────────────────────────────────── */
+  .mem-section {
+    width: 220px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .mem-section-label {
+    font-size: 11px;
+    color: #ffa657;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 0px;
+  }
+  .mem-bar {
+    border-radius: 6px;
+    padding: 10px 12px;
+    border: 1px solid #30363d;
+    position: relative;
+  }
+  .mem-bar .m-label { font-size: 11px; font-weight: 600; }
+  .mem-bar .m-val   { font-size: 12px; color: #e6edf3; margin-top: 2px; }
+  .mem-bar .m-sub   { font-size: 10px; color: #6e7681; margin-top: 1px; }
+  .mem-regs   { background: #1a1f35; border-color: #58a6ff; }
+  .mem-regs .m-label { color: #58a6ff; }
+  .mem-shared { background: #1a2a1a; border-color: #3fb950; }
+  .mem-shared .m-label { color: #3fb950; }
+  .mem-l2     { background: #2a1f10; border-color: #ffa657; }
+  .mem-l2 .m-label { color: #ffa657; }
+  .mem-const  { background: #1f1a2a; border-color: #bc8cff; }
+  .mem-const .m-label { color: #bc8cff; }
+  .mem-global { background: #2a1010; border-color: #ff7b72; }
+  .mem-global .m-label { color: #ff7b72; }
+
+  /* bandwidth bar */
+  .bw-bar {
+    height: 4px;
+    border-radius: 2px;
+    margin-top: 6px;
+    background: #30363d;
+    overflow: hidden;
+  }
+  .bw-fill { height: 100%; border-radius: 2px; }
+
+  /* ── Thread hierarchy ────────────────────────────────────── */
+  .thread-section {
+    margin-top: 16px;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    padding: 12px;
+    background: #161b22;
+  }
+  .thread-title {
+    font-size: 11px;
+    color: #ffa657;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 10px;
+  }
+  .thread-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .thread-box {
+    border: 1px solid #444c56;
+    border-radius: 5px;
+    padding: 6px 12px;
+    text-align: center;
+    min-width: 100px;
+  }
+  .thread-box .t-label { font-size: 10px; color: #8b949e; }
+  .thread-box .t-val   { font-size: 13px; font-weight: 600; }
+  .t-arrow { color: #444c56; font-size: 18px; }
+  .t-grid-box  { background: #1a1a2a; border-color: #bc8cff; }
+  .t-grid-box .t-val { color: #bc8cff; }
+  .t-block-box { background: #1a2a1a; border-color: #3fb950; }
+  .t-block-box .t-val { color: #3fb950; }
+  .t-warp-box  { background: #1a1f35; border-color: #58a6ff; }
+  .t-warp-box .t-val  { color: #58a6ff; }
+  .t-thread-box{ background: #2a1010; border-color: #ff7b72; }
+  .t-thread-box .t-val{ color: #ff7b72; }
+
+  .legend {
+    margin-top: 8px;
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10px;
+    color: #8b949e;
+  }
+  .legend-dot {
+    width: 10px; height: 10px;
+    border-radius: 2px;
+  }
+</style>
+</head>
+<body>
+
+<h1>NVIDIA RTX PRO 6000 Blackwell — SM 12.0</h1>
+<div class="subtitle">Architecture overview derived from cudaDeviceProp query</div>
+
+<div class="chip">
+  <div class="chip-label">GPU Chip</div>
+
+  <!-- Host / PCIe row -->
+  <div class="host-row">
+    <div class="host-box">
+      <div class="label">CPU / Host</div>
+      <div style="font-weight:600;">RAM</div>
+    </div>
+    <div class="arrow">⟷ PCIe ⟷</div>
+    <div class="host-box">
+      <div class="label">Async Engines</div>
+      <div style="font-weight:600;color:#ffa657;">2</div>
+      <div class="label">DMA copy + kernel overlap</div>
+    </div>
+  </div>
+
+  <div class="main-row">
+
+    <!-- Left: SM grid + zoom -->
+    <div class="sm-section">
+      <div class="sm-section-label">Streaming Multiprocessors — 188 SMs</div>
+
+      <!-- Spec sheet mapping -->
+      <div style="display:flex;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+        <div style="border:1px solid #58a6ff;border-radius:6px;padding:7px 12px;background:#1a1f35;font-size:11px;">
+          <span style="color:#8b949e;">CUDA Cores: </span>
+          <span style="color:#58a6ff;font-weight:700;">128</span>
+          <span style="color:#444c56;"> × 188 = </span>
+          <span style="color:#e6edf3;font-weight:700;">24,064</span>
+        </div>
+        <div style="border:1px solid #bc8cff;border-radius:6px;padding:7px 12px;background:#1f1a2a;font-size:11px;">
+          <span style="color:#8b949e;">Tensor Cores: </span>
+          <span style="color:#bc8cff;font-weight:700;">4</span>
+          <span style="color:#444c56;"> × 188 = </span>
+          <span style="color:#e6edf3;font-weight:700;">752</span>
+        </div>
+        <div style="border:1px solid #ff7b72;border-radius:6px;padding:7px 12px;background:#2a1010;font-size:11px;">
+          <span style="color:#8b949e;">RT Cores: </span>
+          <span style="color:#ff7b72;font-weight:700;">1</span>
+          <span style="color:#444c56;"> × 188 = </span>
+          <span style="color:#e6edf3;font-weight:700;">188</span>
+        </div>
+      </div>
+
+      <div class="sm-grid" id="sm-grid"></div>
+
+      <!-- Zoomed SM -->
+      <div class="sm-detail">
+        <div class="sm-detail-title">Single SM — internal layout (Blackwell)</div>
+        <div class="sm-inner">
+
+          <div class="sm-block">
+            <div class="blk-title">CUDA Cores (FP32)</div>
+            <div class="core-grid">
+              <!-- 128 dots = 16 cols × 8 rows -->
+            </div>
+            <div class="blk-sub" style="margin-top:6px;">128 per SM · INT32 + FP32</div>
+          </div>
+
+          <div class="sm-block">
+            <div class="blk-title">Tensor Cores (4th Gen)</div>
+            <div class="core-grid" id="tensor-grid"></div>
+            <div class="blk-sub" style="margin-top:6px;">4 per SM · FP8/16/BF16/TF32/INT8</div>
+            <div style="margin-top:6px;">
+              <span style="display:inline-block;width:8px;height:8px;border-radius:1px;background:#bc8cff;"></span>
+              <span style="font-size:10px;color:#6e7681;"> RT Core (3rd Gen) × 1</span>
+            </div>
+          </div>
+
+          <div class="sm-block">
+            <div class="blk-title">Warp Schedulers</div>
+            <div class="blk-val">4</div>
+            <div class="blk-sub">Warp size: 32 threads</div>
+            <div class="blk-sub">Issues 1 instruction/cycle/scheduler</div>
+          </div>
+
+          <div class="sm-block">
+            <div class="blk-title">Register File</div>
+            <div class="blk-val">65,536</div>
+            <div class="blk-sub">32-bit registers per SM</div>
+            <div class="blk-sub">Partitioned across active warps</div>
+          </div>
+
+          <div class="sm-block" style="grid-column: span 2;">
+            <div class="blk-title">Shared Memory / L1 Cache (unified)</div>
+            <div style="display:flex;gap:24px;">
+              <div>
+                <div class="blk-val">48 KB</div>
+                <div class="blk-sub">Shared mem per block (max)</div>
+              </div>
+              <div>
+                <div class="blk-val">128 KB</div>
+                <div class="blk-sub">Total L1+shared pool (configurable)</div>
+              </div>
+              <div>
+                <div class="blk-val">1,024</div>
+                <div class="blk-sub">Max threads per block</div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: memory hierarchy -->
+    <div class="mem-section">
+      <div class="mem-section-label">Memory Hierarchy</div>
+
+      <div class="mem-bar mem-regs">
+        <div class="m-label">Registers</div>
+        <div class="m-val">65,536 / SM</div>
+        <div class="m-sub">~1 cycle · private per thread</div>
+        <div class="bw-bar"><div class="bw-fill" style="width:100%;background:#58a6ff;"></div></div>
+      </div>
+
+      <div class="mem-bar mem-shared">
+        <div class="m-label">Shared Memory</div>
+        <div class="m-val">48 KB / block</div>
+        <div class="m-sub">~5–30 cycles · shared in block</div>
+        <div class="bw-bar"><div class="bw-fill" style="width:80%;background:#3fb950;"></div></div>
+      </div>
+
+      <div class="mem-bar mem-const">
+        <div class="m-label">Constant Memory</div>
+        <div class="m-val">64 KB</div>
+        <div class="m-sub">Broadcast-cached · read-only</div>
+        <div class="bw-bar"><div class="bw-fill" style="width:60%;background:#bc8cff;"></div></div>
+      </div>
+
+      <div class="mem-bar mem-l2">
+        <div class="m-label">L2 Cache</div>
+        <div class="m-val">~96 MB (est.)</div>
+        <div class="m-sub">Shared across all SMs</div>
+        <div class="bw-bar"><div class="bw-fill" style="width:45%;background:#ffa657;"></div></div>
+      </div>
+
+      <div class="mem-bar mem-global">
+        <div class="m-label">Global Memory (GDDR7)</div>
+        <div class="m-val">101,938 MB (~96 GiB)</div>
+        <div class="m-sub">~200–400 cycles · all threads</div>
+        <div class="m-sub">Pitch limit: 2,147,483,647 B</div>
+        <div class="m-sub">Texture alignment: 512 B</div>
+        <div class="bw-bar"><div class="bw-fill" style="width:25%;background:#ff7b72;"></div></div>
+      </div>
+
+      <div style="font-size:10px;color:#6e7681;margin-top:4px;">
+        ↑ bandwidth / ↓ latency (relative)
+      </div>
+    </div>
+
+  </div><!-- end main-row -->
+
+  <!-- Thread hierarchy -->
+  <div class="thread-section">
+    <div class="thread-title">Thread Hierarchy (max dimensions)</div>
+    <div class="thread-row">
+      <div class="thread-box t-grid-box">
+        <div class="t-label">Grid</div>
+        <div class="t-val">(2.1B, 65535, 65535)</div>
+      </div>
+      <div class="t-arrow">→</div>
+      <div class="thread-box t-block-box">
+        <div class="t-label">Block</div>
+        <div class="t-val">(1024, 1024, 64)</div>
+      </div>
+      <div class="t-arrow">→</div>
+      <div class="thread-box t-warp-box">
+        <div class="t-label">Warp</div>
+        <div class="t-val">32 threads</div>
+      </div>
+      <div class="t-arrow">→</div>
+      <div class="thread-box t-thread-box">
+        <div class="t-label">Thread</div>
+        <div class="t-val">1 CUDA thread</div>
+      </div>
+    </div>
+    <div class="legend">
+      <div class="legend-item"><div class="legend-dot" style="background:#58a6ff;"></div>CUDA Core (FP32/INT32)</div>
+      <div class="legend-item"><div class="legend-dot" style="background:#bc8cff;"></div>Tensor Core / RT Core</div>
+      <div class="legend-item"><div class="legend-dot" style="background:#3fb950;"></div>Shared Memory</div>
+      <div class="legend-item"><div class="legend-dot" style="background:#ff7b72;"></div>Global Memory</div>
+    </div>
+  </div>
+
+</div><!-- end chip -->
+
+<script>
+  // Render 188 SM tiles
+  const grid = document.getElementById('sm-grid');
+  for (let i = 0; i < 188; i++) {
+    const cell = document.createElement('div');
+    cell.className = 'sm-cell';
+    cell.innerHTML = `SM<br><span class="sm-count">${i}</span>`;
+    grid.appendChild(cell);
+  }
+
+  // 128 CUDA core dots in SM zoom
+  const cudaGrid = document.querySelector('.sm-inner .sm-block:first-child .core-grid');
+  for (let i = 0; i < 128; i++) {
+    const d = document.createElement('div');
+    d.className = 'core-dot';
+    cudaGrid.appendChild(d);
+  }
+
+  // 4 Tensor core dots
+  const tensorGrid = document.getElementById('tensor-grid');
+  for (let i = 0; i < 4; i++) {
+    const d = document.createElement('div');
+    d.className = 'core-dot tensor';
+    d.style.width = '16px';
+    d.style.height = '16px';
+    tensorGrid.appendChild(d);
+  }
+</script>
+</body>
+</html>

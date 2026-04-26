@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>vec_add_gpu — How CUDA Parallel Vector Addition Works</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0d1117;
+    color: #e6edf3;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    font-size: 13px;
+    padding: 24px;
+  }
+  h1 { font-size: 18px; color: #76e3a0; margin-bottom: 4px; letter-spacing: 0.5px; }
+  .subtitle { color: #8b949e; font-size: 12px; margin-bottom: 20px; }
+
+  /* ── Shared panel shell ──────────────────────────────────────── */
+  .panel {
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    padding: 14px;
+    background: #161b22;
+  }
+  .panel-title {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 10px;
+  }
+
+  /* ── Code block ──────────────────────────────────────────────── */
+  .code-panel {
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    background: #0d1117;
+    padding: 14px 16px;
+    margin-bottom: 20px;
+    font-family: 'Consolas', 'Fira Code', monospace;
+    font-size: 12px;
+    line-height: 1.7;
+  }
+  .kw   { color: #ff7b72; }
+  .fn   { color: #d2a8ff; }
+  .num  { color: #79c0ff; }
+  .cmt  { color: #6e7681; font-style: italic; }
+  .hi   { background: #2d3a2e; border-radius: 3px; padding: 0 3px; color: #3fb950; }
+  .hi2  { background: #1a2033; border-radius: 3px; padding: 0 3px; color: #58a6ff; }
+  .anno {
+    display: inline-block;
+    margin-left: 16px;
+    font-size: 11px;
+    color: #ffa657;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+  }
+
+  /* ── Step pipeline ───────────────────────────────────────────── */
+  .pipeline {
+    display: flex;
+    align-items: stretch;
+    gap: 0;
+    margin-bottom: 20px;
+  }
+  .pipe-step {
+    flex: 1;
+    border: 1px solid #30363d;
+    padding: 10px 12px;
+    background: #161b22;
+    position: relative;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .pipe-step:first-child { border-radius: 8px 0 0 8px; }
+  .pipe-step:last-child  { border-radius: 0 8px 8px 0; }
+  .pipe-step:not(:last-child) { border-right: none; }
+  .pipe-step:hover { background: #1c2128; }
+  .pipe-step.active { background: #1a2a1a; border-color: #3fb950; z-index: 1; }
+  .pipe-step .step-num {
+    font-size: 10px; color: #6e7681; margin-bottom: 3px;
+  }
+  .pipe-step .step-label {
+    font-size: 11px; font-weight: 600; color: #e6edf3;
+  }
+  .pipe-step .step-api {
+    font-size: 10px; color: #58a6ff; margin-top: 3px;
+    font-family: 'Consolas', monospace;
+  }
+  .pipe-step.active .step-label { color: #3fb950; }
+  .pipe-step.active .step-num   { color: #3fb950; }
+
+  /* ── Main three-column layout ────────────────────────────────── */
+  .main-row {
+    display: grid;
+    grid-template-columns: 260px 1fr 260px;
+    gap: 16px;
+    margin-bottom: 20px;
+    align-items: start;
+  }
+
+  /* ── Array grid (host + device) ──────────────────────────────── */
+  .array-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: 'Consolas', monospace;
+    font-size: 12px;
+  }
+  .array-table th {
+    text-align: center;
+    color: #8b949e;
+    font-size: 10px;
+    padding: 4px 2px;
+    border-bottom: 1px solid #30363d;
+  }
+  .array-table td {
+    text-align: center;
+    padding: 5px 4px;
+    border: 1px solid #21262d;
+    border-radius: 3px;
+    transition: background 0.3s, color 0.3s;
+  }
+  .cell-idx  { color: #6e7681; font-size: 10px; }
+  .cell-a    { color: #ff7b72; }
+  .cell-b    { color: #58a6ff; }
+  .cell-c    { color: #3fb950; }
+  .cell-dim  { background: #1a1f2e; }
+
+  td.flash-read  { background: #1a2a3a !important; }
+  td.flash-write { background: #1a3a1a !important; }
+  td.flash-copy  { background: #2a2a1a !important; }
+
+  /* ── Transfer arrows ─────────────────────────────────────────── */
+  .transfer-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding-top: 30px;
+  }
+  .xfer-arrow {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    opacity: 0.3;
+    transition: opacity 0.4s;
+  }
+  .xfer-arrow.active { opacity: 1; }
+  .xfer-label { font-size: 10px; color: #ffa657; font-family: 'Consolas', monospace; }
+  .xfer-line {
+    width: 3px;
+    height: 60px;
+    border-radius: 2px;
+  }
+  .xfer-tip { font-size: 16px; }
+  .xfer-h2d .xfer-line { background: linear-gradient(to bottom, #58a6ff, #3fb950); }
+  .xfer-h2d .xfer-tip { color: #3fb950; }
+  .xfer-d2h .xfer-line { background: linear-gradient(to bottom, #3fb950, #ffa657); }
+  .xfer-d2h .xfer-tip { color: #ffa657; }
+
+  /* ── GPU side ────────────────────────────────────────────────── */
+  .gpu-panel {
+    border: 2px solid #30363d;
+    border-radius: 8px;
+    padding: 14px;
+    background: #161b22;
+  }
+  .gpu-label {
+    font-size: 11px; color: #ffa657;
+    text-transform: uppercase; letter-spacing: 1px;
+    margin-bottom: 10px;
+  }
+
+  /* Global memory bars */
+  .gmem-bar {
+    border-radius: 5px;
+    padding: 7px 10px;
+    margin-bottom: 6px;
+    font-family: 'Consolas', monospace;
+    font-size: 11px;
+    border: 1px solid #30363d;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .gmem-a { background: #2a1010; border-color: #ff7b72; color: #ff7b72; }
+  .gmem-b { background: #0f1a2a; border-color: #58a6ff; color: #58a6ff; }
+  .gmem-c { background: #0d2218; border-color: #3fb950; color: #3fb950; }
+  .gmem-bar .gval { color: #e6edf3; font-size: 10px; }
+
+  /* Block grid */
+  .block-section { margin-top: 12px; }
+  .block-section-label {
+    font-size: 10px; color: #8b949e;
+    text-transform: uppercase; letter-spacing: 0.8px;
+    margin-bottom: 6px;
+  }
+  .block-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 4px;
+  }
+  .block-card {
+    border: 1px solid #2ea043;
+    border-radius: 5px;
+    padding: 5px 3px;
+    background: #0d2218;
+    text-align: center;
+    cursor: pointer;
+    transition: background 0.15s, transform 0.1s;
+    position: relative;
+  }
+  .block-card:hover { background: #1a3a28; transform: scale(1.04); }
+  .block-card.active { background: #1a3a28; border-color: #76e3a0; box-shadow: 0 0 6px #3fb95055; }
+  .block-card .blk-id   { font-size: 9px;  color: #6e7681; }
+  .block-card .blk-idx  { font-size: 11px; font-weight: 700; color: #3fb950; }
+  .block-card .blk-tid  { font-size: 9px;  color: #8b949e; font-family: 'Consolas', monospace; }
+  .block-card .blk-done { font-size: 14px; line-height: 1; margin-top: 2px; }
+
+  /* ── Block detail panel ──────────────────────────────────────── */
+  .detail-panel {
+    border: 1px solid #2ea043;
+    border-radius: 8px;
+    padding: 14px;
+    background: #0d2218;
+    margin-bottom: 20px;
+    min-height: 160px;
+  }
+  .detail-title { font-size: 11px; color: #76e3a0; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 10px; }
+  .detail-body  { display: flex; gap: 20px; align-items: flex-start; }
+  .detail-left  { flex: 1; }
+  .detail-right { flex: 1; font-family: 'Consolas', monospace; font-size: 12px; }
+
+  .reg-row {
+    display: flex; align-items: center; gap: 8px;
+    margin-bottom: 6px; font-family: 'Consolas', monospace; font-size: 12px;
+  }
+  .reg-label { color: #8b949e; width: 100px; }
+  .reg-val   { background: #1a1f35; border: 1px solid #58a6ff; color: #58a6ff;
+               padding: 2px 10px; border-radius: 4px; min-width: 60px; text-align: center; }
+  .reg-val.green { background: #0d2218; border-color: #3fb950; color: #3fb950; }
+  .reg-val.red   { background: #2a1010; border-color: #ff7b72; color: #ff7b72; }
+
+  .compute-eq {
+    font-size: 14px;
+    margin: 10px 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .eq-a { color: #ff7b72; }
+  .eq-b { color: #58a6ff; }
+  .eq-c { color: #3fb950; }
+  .eq-op { color: #e6edf3; }
+
+  .mem-access {
+    font-size: 11px;
+    color: #6e7681;
+    margin-top: 8px;
+    line-height: 1.8;
+  }
+  .mem-read  { color: #ff7b72; }
+  .mem-write { color: #3fb950; }
+
+  /* ── SM assignment strip ─────────────────────────────────────── */
+  .sm-strip {
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    padding: 12px;
+    background: #161b22;
+    margin-bottom: 20px;
+  }
+  .sm-strip-title { font-size: 11px; color: #ffa657; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px; }
+  .sm-assignment  { display: flex; gap: 6px; flex-wrap: wrap; }
+  .sm-chip {
+    border: 1px solid #2ea043;
+    border-radius: 5px;
+    padding: 5px 8px;
+    background: #0d2218;
+    font-size: 10px;
+    min-width: 72px;
+    text-align: center;
+  }
+  .sm-chip .s-name { color: #3fb950; font-weight: 600; }
+  .sm-chip .s-blks { color: #8b949e; margin-top: 2px; font-family: 'Consolas', monospace; }
+
+  /* ── CPU vs GPU timeline ─────────────────────────────────────── */
+  .compare-section {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  .timeline-panel {
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    padding: 14px;
+    background: #161b22;
+  }
+  .tl-title { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 10px; }
+  .tl-cpu .tl-title { color: #ffa657; }
+  .tl-gpu .tl-title { color: #3fb950; }
+
+  .tl-steps { display: flex; flex-direction: column; gap: 3px; }
+  .tl-step  {
+    display: flex; align-items: center; gap: 8px;
+    border-radius: 4px; padding: 5px 8px;
+    font-size: 11px; font-family: 'Consolas', monospace;
+    border: 1px solid transparent;
+  }
+  .tl-step .ts-idx { color: #6e7681; width: 16px; text-align: right; flex-shrink: 0; }
+  .tl-step .ts-bar { height: 8px; border-radius: 2px; flex-shrink: 0; }
+  .tl-step .ts-lbl { color: #e6edf3; }
+  .tl-step.seq { background: #1c1a10; border-color: #ffa65740; }
+  .tl-step.par { background: #0d2218;  border-color: #3fb95040; }
+
+  /* ── Legend ──────────────────────────────────────────────────── */
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 4px; }
+  .legend-item { display: flex; align-items: center; gap: 5px; font-size: 10px; color: #8b949e; }
+  .legend-dot  { width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0; }
+
+  /* ── Btn ─────────────────────────────────────────────────────── */
+  .btn {
+    background: #21262d; border: 1px solid #444c56; color: #e6edf3;
+    padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 12px;
+    margin-right: 6px; transition: background 0.15s;
+  }
+  .btn:hover { background: #2d333b; }
+  .btn.primary { background: #1a3a28; border-color: #3fb950; color: #3fb950; }
+  .btn.primary:hover { background: #213d2d; }
+
+  .controls { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+  .step-counter { font-size: 11px; color: #6e7681; }
+</style>
+</head>
+<body>
+
+<h1>vec_add_gpu — Parallel Vector Addition on a GPU</h1>
+<div class="subtitle">
+  How <code style="color:#d2a8ff;">add&lt;&lt;&lt;N,1&gt;&gt;&gt;(dev_a, dev_b, dev_c)</code>
+  executes N=10 parallel blocks on the RTX PRO 6000 Blackwell (SM 12.0)
+</div>
+
+<!-- ── Kernel source ──────────────────────────────────────────────── -->
+<div class="code-panel">
+<span class="kw">#define</span> N &nbsp;<span class="num">10</span>
+<br><br>
+<span class="kw">__global__</span> <span class="kw">void</span> <span class="fn">add</span>( <span class="kw">int</span> *a, <span class="kw">int</span> *b, <span class="kw">int</span> *c ) {
+<br>&nbsp;&nbsp;&nbsp;&nbsp;<span class="kw">int</span> tid = <span class="hi2">blockIdx.x</span>; &nbsp;&nbsp;<span class="cmt">// each block handles one element</span>
+<br>&nbsp;&nbsp;&nbsp;&nbsp;<span class="kw">if</span> (tid &lt; N)
+<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;c[tid] = <span class="hi">a[tid]</span> + <span class="hi">b[tid]</span>; &nbsp;<span class="cmt">// reads from global mem, writes result</span>
+<br>}
+<br><br>
+<span class="cmt">// Host: launches N=10 blocks, 1 thread each</span>
+<br>add<span class="hi">&lt;&lt;&lt;</span><span class="num">N</span>,<span class="num">1</span><span class="hi">&gt;&gt;&gt;</span>( dev_a, dev_b, dev_c );
+&nbsp;&nbsp;&nbsp;<span class="anno">← first arg = blocks, second = threads/block</span>
+</div>
+
+<!-- ── Step pipeline ──────────────────────────────────────────────── -->
+<div class="controls">
+  <button class="btn primary" onclick="prevStep()">◀ Prev</button>
+  <button class="btn primary" onclick="nextStep()">Next ▶</button>
+  <button class="btn" onclick="autoRun()">▶ Auto</button>
+  <button class="btn" onclick="reset()">↺ Reset</button>
+  <span class="step-counter" id="step-counter">Step 1 / 5</span>
+</div>
+
+<div class="pipeline" id="pipeline">
+  <div class="pipe-step active" onclick="goStep(0)">
+    <div class="step-num">STEP 1</div>
+    <div class="step-label">Fill Host Arrays</div>
+    <div class="step-api">a[i]=-i &nbsp; b[i]=i*i</div>
+  </div>
+  <div class="pipe-step" onclick="goStep(1)">
+    <div class="step-num">STEP 2</div>
+    <div class="step-label">Copy H→D</div>
+    <div class="step-api">cudaMemcpy H→D</div>
+  </div>
+  <div class="pipe-step" onclick="goStep(2)">
+    <div class="step-num">STEP 3</div>
+    <div class="step-label">Launch Kernel</div>
+    <div class="step-api">add&lt;&lt;&lt;N,1&gt;&gt;&gt;()</div>
+  </div>
+  <div class="pipe-step" onclick="goStep(3)">
+    <div class="step-num">STEP 4</div>
+    <div class="step-label">Blocks Execute</div>
+    <div class="step-api">blockIdx.x → tid</div>
+  </div>
+  <div class="pipe-step" onclick="goStep(4)">
+    <div class="step-num">STEP 5</div>
+    <div class="step-label">Copy D→H</div>
+    <div class="step-api">cudaMemcpy D→H</div>
+  </div>
+</div>
+
+<!-- ── Main three-column layout ──────────────────────────────────── -->
+<div class="main-row">
+
+  <!-- Left: CPU / Host -->
+  <div class="panel">
+    <div class="panel-title" style="color:#ffa657;">CPU / Host Memory</div>
+
+    <table class="array-table" id="host-table">
+      <thead>
+        <tr>
+          <th>idx</th>
+          <th style="color:#ff7b72;">a[i]</th>
+          <th style="color:#58a6ff;">b[i]</th>
+          <th style="color:#3fb950;">c[i]</th>
+        </tr>
+      </thead>
+      <tbody id="host-tbody"></tbody>
+    </table>
+
+    <div style="margin-top:10px; font-size:10px; color:#6e7681;">
+      <div>a[i] = –i &nbsp;|&nbsp; b[i] = i²</div>
+      <div style="margin-top:3px;">c[i] = a[i] + b[i] (written after D→H)</div>
+    </div>
+  </div>
+
+  <!-- Center: transfer arrows -->
+  <div>
+    <div class="transfer-col" id="xfer-col">
+      <div class="xfer-arrow xfer-h2d" id="arrow-h2d">
+        <div class="xfer-label">cudaMemcpy(dev_a, a, …, H→D)</div>
+        <div class="xfer-line"></div>
+        <div class="xfer-tip">▼</div>
+        <div class="xfer-label">cudaMemcpy(dev_b, b, …, H→D)</div>
+      </div>
+
+      <!-- GPU Panel (centre) -->
+      <div class="gpu-panel" style="width:100%;">
+        <div class="gpu-label">GPU — Global Memory</div>
+
+        <div class="gmem-bar gmem-a">
+          <span>dev_a[N]</span>
+          <span class="gval" id="gmem-a-val">—</span>
+        </div>
+        <div class="gmem-bar gmem-b">
+          <span>dev_b[N]</span>
+          <span class="gval" id="gmem-b-val">—</span>
+        </div>
+        <div class="gmem-bar gmem-c">
+          <span>dev_c[N]</span>
+          <span class="gval" id="gmem-c-val">—</span>
+        </div>
+
+        <!-- Block grid -->
+        <div class="block-section">
+          <div class="block-section-label">N = 10 Parallel Blocks · 1 thread each</div>
+          <div class="block-grid" id="block-grid"></div>
+        </div>
+      </div>
+
+      <div class="xfer-arrow xfer-d2h" id="arrow-d2h">
+        <div class="xfer-label">cudaMemcpy(c, dev_c, …, D→H)</div>
+        <div class="xfer-line"></div>
+        <div class="xfer-tip">▼</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right: Block detail -->
+  <div>
+    <div class="detail-panel" id="detail-panel">
+      <div class="detail-title" id="detail-title">Click a block to inspect it</div>
+      <div class="detail-body" id="detail-body">
+        <div style="color:#6e7681; font-size:12px;">
+          Launch the kernel (Step 3) then click any green block card to see its registers and memory accesses.
+        </div>
+      </div>
+    </div>
+
+    <!-- SM assignment -->
+    <div class="sm-strip">
+      <div class="sm-strip-title">Block → SM Scheduling (example)</div>
+      <div class="sm-assignment" id="sm-assignment">
+        <div style="color:#6e7681; font-size:11px;">Blocks are assigned to SMs by the hardware scheduler after kernel launch.</div>
+      </div>
+    </div>
+  </div>
+
+</div><!-- end main-row -->
+
+<!-- ── CPU vs GPU comparison timeline ────────────────────────────── -->
+<div class="compare-section">
+
+  <div class="timeline-panel tl-cpu">
+    <div class="tl-title">CPU Execution — Sequential (vec_add_cpu)</div>
+    <div class="tl-steps" id="cpu-timeline"></div>
+    <div style="margin-top:8px; font-size:10px; color:#6e7681;">
+      One core, one element at a time. tid loops 0→N-1.
+    </div>
+  </div>
+
+  <div class="timeline-panel tl-gpu">
+    <div class="tl-title">GPU Execution — Parallel (vec_add_gpu)</div>
+    <div class="tl-steps" id="gpu-timeline"></div>
+    <div style="margin-top:8px; font-size:10px; color:#6e7681;">
+      All 10 blocks launch simultaneously. No loops needed in the kernel.
+    </div>
+  </div>
+
+</div>
+
+<!-- ── Legend ─────────────────────────────────────────────────────── -->
+<div class="legend">
+  <div class="legend-item"><div class="legend-dot" style="background:#ff7b72;"></div>array a[ ] — Global Mem (input)</div>
+  <div class="legend-item"><div class="legend-dot" style="background:#58a6ff;"></div>array b[ ] — Global Mem (input)</div>
+  <div class="legend-item"><div class="legend-dot" style="background:#3fb950;"></div>array c[ ] — Global Mem (output)</div>
+  <div class="legend-item"><div class="legend-dot" style="background:#ffa657;"></div>Data transfer (PCIe)</div>
+  <div class="legend-item"><div class="legend-dot" style="background:#bc8cff;"></div>blockIdx.x (built-in register)</div>
+</div>
+
+<script>
+const N = 10;
+const aVals = Array.from({length:N}, (_,i) => -i);
+const bVals = Array.from({length:N}, (_,i) => i*i);
+const cVals = Array.from({length:N}, (_,i) => aVals[i] + bVals[i]);
+
+let currentStep = 0;
+let selectedBlock = -1;
+let autoTimer = null;
+
+// ── Build host table ──────────────────────────────────────────────
+const tbody = document.getElementById('host-tbody');
+for (let i = 0; i < N; i++) {
+  const tr = document.createElement('tr');
+  tr.innerHTML = `
+    <td class="cell-idx">${i}</td>
+    <td class="cell-a cell-dim" id="ha${i}">—</td>
+    <td class="cell-b cell-dim" id="hb${i}">—</td>
+    <td class="cell-c cell-dim" id="hc${i}">—</td>`;
+  tbody.appendChild(tr);
+}
+
+// ── Build block cards ─────────────────────────────────────────────
+const blockGrid = document.getElementById('block-grid');
+for (let i = 0; i < N; i++) {
+  const card = document.createElement('div');
+  card.className = 'block-card';
+  card.id = `blk${i}`;
+  card.innerHTML = `
+    <div class="blk-id">Block</div>
+    <div class="blk-idx">${i}</div>
+    <div class="blk-tid">tid=${i}</div>
+    <div class="blk-done" id="blk-done${i}"></div>`;
+  card.onclick = () => selectBlock(i);
+  blockGrid.appendChild(card);
+}
+
+// ── Build CPU timeline ────────────────────────────────────────────
+const cpuTl = document.getElementById('cpu-timeline');
+for (let i = 0; i < N; i++) {
+  const div = document.createElement('div');
+  div.className = 'tl-step seq';
+  div.id = `cpu-step${i}`;
+  div.innerHTML = `
+    <span class="ts-idx">${i}</span>
+    <div class="ts-bar" style="width:${18 + i*4}px; background:#ffa657;"></div>
+    <span class="ts-lbl">tid=${i}: c[${i}] = ${aVals[i]} + ${bVals[i]} = ${cVals[i]}</span>`;
+  cpuTl.appendChild(div);
+}
+
+// ── Build GPU timeline ─────────────────────────────────────────────
+const gpuTl = document.getElementById('gpu-timeline');
+const gpuDiv = document.createElement('div');
+gpuDiv.className = 'tl-step par';
+gpuDiv.style.flexWrap = 'wrap';
+gpuDiv.style.gap = '4px';
+gpuDiv.innerHTML = `<span class="ts-idx">∥</span>
+  <div class="ts-bar" style="width:100%; background:#3fb950; max-width:180px;"></div>
+  <span class="ts-lbl" style="flex-basis:100%; margin-left:24px;">All 10 blocks run simultaneously</span>`;
+gpuTl.appendChild(gpuDiv);
+
+for (let i = 0; i < N; i++) {
+  const div = document.createElement('div');
+  div.className = 'tl-step par';
+  div.id = `gpu-step${i}`;
+  div.innerHTML = `
+    <span class="ts-idx" style="color:#3fb950;">∥</span>
+    <div class="ts-bar" style="width:110px; background:#3fb950; opacity:0.4;" id="gbar${i}"></div>
+    <span class="ts-lbl" id="gtxt${i}">Block ${i}: c[${i}] = ?</span>`;
+  gpuTl.appendChild(div);
+}
+
+// ── Flash helper ──────────────────────────────────────────────────
+function flash(el, cls, ms=500) {
+  el.classList.add(cls);
+  setTimeout(() => el.classList.remove(cls), ms);
+}
+
+function flashCells(ids, cls) {
+  ids.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) flash(el, cls);
+  });
+}
+
+// ── Step logic ────────────────────────────────────────────────────
+function goStep(n) {
+  currentStep = n;
+  document.getElementById('step-counter').textContent = `Step ${n+1} / 5`;
+
+  // Update pipeline tabs
+  document.querySelectorAll('.pipe-step').forEach((el,i) => {
+    el.classList.toggle('active', i === n);
+  });
+
+  if (n === 0) stepFill();
+  else if (n === 1) stepH2D();
+  else if (n === 2) stepLaunch();
+  else if (n === 3) stepExecute();
+  else if (n === 4) stepD2H();
+}
+
+function stepFill() {
+  // Reveal host a[] and b[]
+  for (let i = 0; i < N; i++) {
+    document.getElementById(`ha${i}`).textContent = aVals[i];
+    document.getElementById(`hb${i}`).textContent = bVals[i];
+    document.getElementById(`hc${i}`).textContent = '—';
+  }
+  flashCells(Array.from({length:N}, (_,i) => `ha${i}`).concat(Array.from({length:N}, (_,i) => `hb${i}`)), 'flash-write');
+  document.getElementById('arrow-h2d').classList.remove('active');
+  document.getElementById('arrow-d2h').classList.remove('active');
+  document.getElementById('gmem-a-val').textContent = '—';
+  document.getElementById('gmem-b-val').textContent = '—';
+  document.getElementById('gmem-c-val').textContent = '—';
+  setBlocksState('idle');
+  document.getElementById('sm-assignment').innerHTML =
+    '<div style="color:#6e7681;font-size:11px;">Blocks are assigned to SMs by the hardware scheduler after kernel launch.</div>';
+  clearGpuTimeline();
+}
+
+function stepH2D() {
+  document.getElementById('arrow-h2d').classList.add('active');
+  document.getElementById('arrow-d2h').classList.remove('active');
+  setTimeout(() => {
+    document.getElementById('gmem-a-val').textContent = `[${aVals.join(', ')}]`;
+    document.getElementById('gmem-b-val').textContent = `[${bVals.join(', ')}]`;
+    document.getElementById('gmem-c-val').textContent = '—';
+  }, 300);
+}
+
+function stepLaunch() {
+  document.getElementById('arrow-h2d').classList.add('active');
+  setBlocksState('launched');
+  // Show SM assignment
+  const smEl = document.getElementById('sm-assignment');
+  smEl.innerHTML = '';
+  // Distribute 10 blocks across example SMs (hardware decides, we show 5 SMs)
+  const exSMs = [0, 7, 14, 21, 42];
+  const assign = [[0,1],[2,3],[4,5],[6,7],[8,9]];
+  exSMs.forEach((sm, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'sm-chip';
+    chip.innerHTML = `<div class="s-name">SM ${sm}</div><div class="s-blks">Blk ${assign[idx].join(',')}</div>`;
+    smEl.appendChild(chip);
+  });
+  const note = document.createElement('div');
+  note.style.cssText = 'font-size:10px;color:#6e7681;margin-top:6px;width:100%;';
+  note.textContent = '188 SMs available — only 5 needed for N=10 blocks';
+  smEl.appendChild(note);
+}
+
+function stepExecute() {
+  document.getElementById('arrow-h2d').classList.add('active');
+  setBlocksState('done');
+  document.getElementById('gmem-c-val').textContent = `[${cVals.join(', ')}]`;
+  // Fill GPU timeline
+  for (let i = 0; i < N; i++) {
+    const bar = document.getElementById(`gbar${i}`);
+    const txt = document.getElementById(`gtxt${i}`);
+    if (bar) bar.style.opacity = '1';
+    if (txt) txt.textContent = `Block ${i}: c[${i}] = ${aVals[i]} + ${bVals[i]} = ${cVals[i]}`;
+  }
+  if (selectedBlock >= 0) selectBlock(selectedBlock);
+}
+
+function stepD2H() {
+  document.getElementById('arrow-d2h').classList.add('active');
+  setTimeout(() => {
+    for (let i = 0; i < N; i++)
+      document.getElementById(`hc${i}`).textContent = cVals[i];
+    flashCells(Array.from({length:N}, (_,i) => `hc${i}`), 'flash-write');
+  }, 300);
+}
+
+function setBlocksState(state) {
+  for (let i = 0; i < N; i++) {
+    const card = document.getElementById(`blk${i}`);
+    const done = document.getElementById(`blk-done${i}`);
+    card.classList.remove('active');
+    if (state === 'idle') {
+      card.style.opacity = '0.4';
+      card.style.borderColor = '#2ea043';
+      done.textContent = '';
+    } else if (state === 'launched') {
+      card.style.opacity = '0.7';
+      card.style.borderColor = '#ffa657';
+      done.textContent = '⟳';
+    } else if (state === 'done') {
+      card.style.opacity = '1';
+      card.style.borderColor = '#76e3a0';
+      done.textContent = '✓';
+    }
+  }
+}
+
+function clearGpuTimeline() {
+  for (let i = 0; i < N; i++) {
+    const bar = document.getElementById(`gbar${i}`);
+    const txt = document.getElementById(`gtxt${i}`);
+    if (bar) bar.style.opacity = '0.4';
+    if (txt) txt.textContent = `Block ${i}: c[${i}] = ?`;
+  }
+}
+
+// ── Block detail inspector ────────────────────────────────────────
+function selectBlock(i) {
+  selectedBlock = i;
+  // highlight card
+  document.querySelectorAll('.block-card').forEach(c => c.classList.remove('active'));
+  document.getElementById(`blk${i}`).classList.add('active');
+
+  const done = currentStep >= 3;
+  const title = document.getElementById('detail-title');
+  const body = document.getElementById('detail-body');
+
+  title.textContent = `Block ${i} — Inspecting Execution`;
+
+  body.innerHTML = `
+    <div class="detail-left">
+      <div class="reg-row">
+        <span class="reg-label">blockIdx.x</span>
+        <span class="reg-val" style="background:#1f1a2a;border-color:#bc8cff;color:#bc8cff;">${i}</span>
+        <span style="font-size:10px;color:#6e7681;">built-in</span>
+      </div>
+      <div class="reg-row">
+        <span class="reg-label">tid (= blockIdx.x)</span>
+        <span class="reg-val">${i}</span>
+      </div>
+      <div class="reg-row">
+        <span class="reg-label">tid &lt; N ?</span>
+        <span class="reg-val ${i < N ? 'green' : 'red'}">${i < N ? 'YES' : 'NO'}</span>
+      </div>
+      <div class="compute-eq">
+        <span class="eq-c">c[${i}]</span>
+        <span class="eq-op">=</span>
+        <span class="eq-a">a[${i}]</span>
+        <span class="eq-op">+</span>
+        <span class="eq-b">b[${i}]</span>
+        <span class="eq-op">=</span>
+        <span class="eq-a">${aVals[i]}</span>
+        <span class="eq-op">+</span>
+        <span class="eq-b">${bVals[i]}</span>
+        <span class="eq-op">=</span>
+        <span class="eq-c" style="font-weight:700;">${done ? cVals[i] : '?'}</span>
+      </div>
+    </div>
+    <div class="detail-right">
+      <div class="mem-access">
+        <div><span class="mem-read">READ</span> &nbsp;dev_a[${i}] &nbsp;→ ${aVals[i]}</div>
+        <div><span class="mem-read">READ</span> &nbsp;dev_b[${i}] &nbsp;→ ${bVals[i]}</div>
+        <div><span class="mem-write">WRITE</span> dev_c[${i}] &nbsp;← ${done ? cVals[i] : '?'}</div>
+        <div style="margin-top:8px; color:#6e7681;">
+          All accesses hit<br><span style="color:#ff7b72;">Global Memory</span>
+          <br>(~200–400 cycle latency)
+        </div>
+        <div style="margin-top:8px; font-size:10px; color:#6e7681;">
+          Threads / block: <span style="color:#e6edf3;">1</span><br>
+          Warps / block: &nbsp;<span style="color:#e6edf3;">1 (partial)</span><br>
+          Registers used: <span style="color:#e6edf3;">tid, a, b, c ptrs</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ── Navigation ────────────────────────────────────────────────────
+function nextStep() {
+  if (currentStep < 4) goStep(currentStep + 1);
+}
+function prevStep() {
+  if (currentStep > 0) goStep(currentStep - 1);
+}
+function reset() {
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+  selectedBlock = -1;
+  goStep(0);
+  document.getElementById('detail-title').textContent = 'Click a block to inspect it';
+  document.getElementById('detail-body').innerHTML =
+    '<div style="color:#6e7681;font-size:12px;">Launch the kernel (Step 3) then click any green block card to see its registers and memory accesses.</div>';
+}
+function autoRun() {
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; return; }
+  goStep(0);
+  let s = 0;
+  autoTimer = setInterval(() => {
+    s++;
+    if (s > 4) { clearInterval(autoTimer); autoTimer = null; return; }
+    goStep(s);
+  }, 1400);
+}
+
+// Init
+goStep(0);
+</script>
+</body>
+</html>
